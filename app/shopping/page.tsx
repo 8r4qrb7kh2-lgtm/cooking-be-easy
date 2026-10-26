@@ -8,12 +8,15 @@ import {
   deleteShoppingItem,
   getRecipes,
   getShoppingList,
-  getWeeklyPlanIds,
+  getWeeklyPlanMultipliers,
   isManualShoppingItem,
+  RecipeMultipliers,
   saveManualShoppingItem,
   saveShoppingList,
   setWeeklyPlanIds,
+  setWeeklyPlanMultiplier,
 } from "@/lib/storage";
+import { formatScaledQuantity, scaleQuantityValue } from "@/lib/recipeSteps";
 import { getRecentRecipeViews, RecentRecipeViews } from "@/lib/recentViews";
 import { RecipeSortOption, sortRecipes } from "@/lib/recipeSort";
 import { groupBySection } from "@/lib/utils";
@@ -28,6 +31,7 @@ import {
   ImageIcon,
   Plus,
   Loader2,
+  Minus,
   Search,
   ShoppingCart,
   Sparkles,
@@ -46,33 +50,70 @@ interface RecipeEntry {
   section: string;
   recipeIds: string[];
   recipeNames: string[];
+  recipeMultipliers: RecipeMultipliers;
   existingItem?: ShoppingListItem;
 }
 
-function recipeEntries(recipe: Recipe): RecipeEntry[] {
+const MULTIPLIER_STEP = 0.5;
+const MIN_MULTIPLIER = 0.5;
+const MAX_MULTIPLIER = 10;
+
+function formatMultiplier(multiplier: number) {
+  return `×${formatScaledQuantity(multiplier)}`;
+}
+
+// Amounts that aren't numbers ("a pinch") can't be scaled, so the multiplier
+// is spelled out instead.
+function scaleQuantity(quantity: string, multiplier: number) {
+  if (multiplier === 1 || !quantity.trim()) return quantity;
+  const scaled = scaleQuantityValue(quantity, multiplier);
+  return scaled === quantity ? `${quantity} ${formatMultiplier(multiplier)}` : scaled;
+}
+
+function recipeEntries(recipe: Recipe, multiplier: number): RecipeEntry[] {
   return recipe.ingredients
     .filter((ingredient) => ingredient.name.trim())
     .map((ingredient) => ({
       name: ingredient.name.trim(),
-      quantity: ingredient.quantity ?? "",
+      quantity: scaleQuantity(ingredient.quantity ?? "", multiplier),
       unit: ingredient.unit ?? "",
       section: ingredient.section,
       recipeIds: [recipe.id],
       recipeNames: [recipe.name],
+      recipeMultipliers: { [recipe.id]: multiplier },
     }));
+}
+
+function recipeLabel(name: string, multiplier: number) {
+  return multiplier === 1 ? name : `${name} (${formatMultiplier(multiplier)})`;
+}
+
+// An item is stale when one of its recipes was deselected or its multiplier
+// changed since the item was generated.
+function isStaleItem(item: ShoppingListItem, multipliers: RecipeMultipliers) {
+  return item.recipeIds.some(
+    (id) =>
+      multipliers[id] === undefined ||
+      (item.recipeMultipliers?.[id] ?? 1) !== multipliers[id]
+  );
 }
 
 // Splits the current list into items that can stay as they are and the
 // recipes whose ingredients have to be combined again. Items from removed
-// recipes are dropped. An item that also included a removed recipe has the
-// wrong amount, so every item sharing a recipe with it is rebuilt too.
-function planRegeneration(items: ShoppingListItem[], selectedIds: string[]) {
+// recipes are dropped. An item that also included a removed recipe, or a
+// recipe whose multiplier changed, has the wrong amount, so every item
+// sharing a recipe with it is rebuilt too.
+function planRegeneration(
+  items: ShoppingListItem[],
+  selectedIds: string[],
+  multipliers: RecipeMultipliers
+) {
   const selected = new Set(selectedIds);
   const current = items.filter((item) => item.recipeIds.some((id) => selected.has(id)));
 
   const rebuild = new Set<string>();
   for (const item of current) {
-    if (item.recipeIds.some((id) => !selected.has(id))) {
+    if (isStaleItem(item, multipliers)) {
       item.recipeIds.forEach((id) => selected.has(id) && rebuild.add(id));
     }
   }
@@ -119,6 +160,7 @@ function makeManualItem(name: string, quantity = "", unit = ""): ShoppingListIte
     section: "Other",
     recipeIds: [],
     recipeNames: [],
+    recipeMultipliers: {},
     checked: false,
   };
 }
@@ -140,6 +182,7 @@ export default function ShoppingPage() {
   const [manualItems, setManualItems] = useState<ShoppingListItem[]>([]);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [selectedRecipeIds, setSelectedRecipeIds] = useState<string[]>([]);
+  const [multipliers, setMultipliers] = useState<RecipeMultipliers>({});
   const [recipePickerOpen, setRecipePickerOpen] = useState(false);
   const [recipePickerQuery, setRecipePickerQuery] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set());
@@ -165,8 +208,8 @@ export default function ShoppingPage() {
 
     async function load() {
       try {
-        const [shoppingItems, loadedRecipes, loadedSelectedRecipeIds] =
-          await Promise.all([getShoppingList(), getRecipes(), getWeeklyPlanIds()]);
+        const [shoppingItems, loadedRecipes, loadedMultipliers] =
+          await Promise.all([getShoppingList(), getRecipes(), getWeeklyPlanMultipliers()]);
 
         if (!mounted) {
           return;
@@ -175,7 +218,8 @@ export default function ShoppingPage() {
         setItems(shoppingItems.filter((item) => !isManualShoppingItem(item)));
         setManualItems(shoppingItems.filter(isManualShoppingItem));
         setRecipes(loadedRecipes);
-        setSelectedRecipeIds(loadedSelectedRecipeIds);
+        setSelectedRecipeIds(Object.keys(loadedMultipliers));
+        setMultipliers(loadedMultipliers);
         setRecipesById(
           Object.fromEntries(loadedRecipes.map((recipe) => [recipe.id, recipe]))
         );
@@ -265,9 +309,22 @@ export default function ShoppingPage() {
   // Selecting recipes only changes the selection; the list itself is rebuilt
   // when the user taps "Generate list".
   async function applySelectedRecipes(nextIds: string[]) {
+    const nextMultipliers = Object.fromEntries(
+      nextIds.map((id) => [id, multipliers[id] ?? 1])
+    );
     setSelectedRecipeIds(nextIds);
+    setMultipliers(nextMultipliers);
     setGenerateError(null);
-    await setWeeklyPlanIds(nextIds);
+    await setWeeklyPlanIds(nextIds, nextMultipliers);
+  }
+
+  function changeMultiplier(recipeId: string, delta: number) {
+    const current = multipliers[recipeId] ?? 1;
+    const next = Math.min(MAX_MULTIPLIER, Math.max(MIN_MULTIPLIER, current + delta));
+    if (next === current) return;
+    setMultipliers((prev) => ({ ...prev, [recipeId]: next }));
+    setGenerateError(null);
+    void setWeeklyPlanMultiplier(recipeId, next);
   }
 
   function startReviewAt(groups: CombinedGroup[], position: number, order: number[]) {
@@ -284,7 +341,8 @@ export default function ShoppingPage() {
     // With nothing new to add, tapping Generate rebuilds from scratch.
     const plan = planRegeneration(
       items,
-      selectedRecipes.map((recipe) => recipe.id)
+      selectedRecipes.map((recipe) => recipe.id),
+      multipliers
     );
     // Only recipes were removed, and no remaining item needs a new amount.
     if (plan.rawRecipeIds.length === 0 && plan.keptItems.length < items.length) {
@@ -305,10 +363,11 @@ export default function ShoppingPage() {
             section: item.section,
             recipeIds: item.recipeIds,
             recipeNames: item.recipeNames,
+            recipeMultipliers: item.recipeMultipliers ?? {},
             existingItem: item,
           }))
         : []),
-      ...rawRecipes.flatMap(recipeEntries),
+      ...rawRecipes.flatMap((recipe) => recipeEntries(recipe, multipliers[recipe.id] ?? 1)),
     ];
 
     setGenerating(true);
@@ -319,12 +378,16 @@ export default function ShoppingPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           entries: entries.map(
-            ({ name, quantity, unit, section, recipeNames, existingItem }) => ({
+            ({ name, quantity, unit, section, recipeIds, recipeNames, existingItem }) => ({
               name,
               quantity,
               unit,
               section,
-              recipeName: recipeNames.join(", "),
+              recipeName: recipeNames
+                .map((recipeName, index) =>
+                  recipeLabel(recipeName, multipliers[recipeIds[index]] ?? 1)
+                )
+                .join(", "),
               existing: Boolean(existingItem),
             })
           ),
@@ -394,11 +457,13 @@ export default function ShoppingPage() {
 
       const recipeIds: string[] = [];
       const recipeNames: string[] = [];
+      const recipeMultipliers: RecipeMultipliers = {};
       for (const entry of groupEntries) {
         entry.recipeIds.forEach((recipeId, index) => {
           if (recipeIds.includes(recipeId)) return;
           recipeIds.push(recipeId);
           recipeNames.push(entry.recipeNames[index]);
+          recipeMultipliers[recipeId] = entry.recipeMultipliers[recipeId] ?? 1;
         });
       }
       return {
@@ -409,6 +474,7 @@ export default function ShoppingPage() {
         section: group.section,
         recipeIds,
         recipeNames,
+        recipeMultipliers,
         checked:
           checkedNames.has(itemKey(group.name)) ||
           groupEntries.some((entry) => checkedNames.has(itemKey(entry.name))),
@@ -624,8 +690,9 @@ export default function ShoppingPage() {
     const generatedIds = new Set(items.flatMap((item) => item.recipeIds));
     const selectedIds = new Set(selectedRecipes.map((recipe) => recipe.id));
     if (generatedIds.size !== selectedIds.size) return true;
-    return [...selectedIds].some((id) => !generatedIds.has(id));
-  }, [items, selectedRecipes]);
+    if ([...selectedIds].some((id) => !generatedIds.has(id))) return true;
+    return items.some((item) => isStaleItem(item, multipliers));
+  }, [items, multipliers, selectedRecipes]);
 
   const grouped = groupBySection(visibleItems);
   const checkedCount = items.filter((item) => item.checked).length;
@@ -733,7 +800,11 @@ export default function ShoppingPage() {
             </div>
             {item.recipeNames.length > 0 && (
               <p className="text-xs text-gray-400 truncate">
-                {item.recipeNames.join(", ")}
+                {item.recipeNames
+                  .map((name, index) =>
+                    recipeLabel(name, item.recipeMultipliers?.[item.recipeIds[index]] ?? 1)
+                  )
+                  .join(", ")}
               </p>
             )}
           </div>
@@ -876,9 +947,15 @@ export default function ShoppingPage() {
                   <div className="min-w-0">
                     <p className="text-sm text-gray-800 truncate">{entry.name}</p>
                     <p className="text-xs text-gray-400 truncate">
-                      {entry.existingItem
-                        ? `Already on your list · ${entry.recipeNames.join(", ")}`
-                        : entry.recipeNames.join(", ")}
+                      {entry.existingItem ? "Already on your list · " : ""}
+                      {entry.recipeNames
+                        .map((name, index) =>
+                          recipeLabel(
+                            name,
+                            entry.recipeMultipliers[entry.recipeIds[index]] ?? 1
+                          )
+                        )
+                        .join(", ")}
                     </p>
                   </div>
                   <span className="text-sm font-medium text-gray-700 shrink-0">
@@ -1163,17 +1240,53 @@ export default function ShoppingPage() {
             ) : (
               <>
                 <div className="flex flex-wrap gap-2">
-                  {selectedRecipes.map((recipe) => (
-                    <button
-                      key={recipe.id}
-                      type="button"
-                      onClick={() => removeSelectedRecipe(recipe.id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-sm text-brand-700 hover:bg-brand-100 transition-colors"
-                    >
-                      <span className="max-w-full truncate">{recipe.name}</span>
-                      <X size={14} />
-                    </button>
-                  ))}
+                  {selectedRecipes.map((recipe) => {
+                    const multiplier = multipliers[recipe.id] ?? 1;
+                    return (
+                      <div
+                        key={recipe.id}
+                        className="inline-flex max-w-full items-center gap-1 rounded-lg border border-brand-200 bg-brand-50 pl-3 pr-1 py-1 text-sm text-brand-700"
+                      >
+                        <span className="min-w-0 truncate">{recipe.name}</span>
+                        <div className="ml-1 flex shrink-0 items-center rounded-md bg-white/70">
+                          <button
+                            type="button"
+                            onClick={() => changeMultiplier(recipe.id, -MULTIPLIER_STEP)}
+                            disabled={multiplier <= MIN_MULTIPLIER}
+                            className="p-1 text-brand-600 hover:text-brand-800 disabled:opacity-30"
+                            aria-label={`Make less ${recipe.name}`}
+                          >
+                            <Minus size={13} />
+                          </button>
+                          <span
+                            className={`min-w-[2.25rem] text-center text-xs font-semibold tabular-nums ${
+                              multiplier === 1 ? "text-brand-500" : "text-brand-800"
+                            }`}
+                            aria-label={`${formatScaledQuantity(multiplier)} times the recipe`}
+                          >
+                            {formatMultiplier(multiplier)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => changeMultiplier(recipe.id, MULTIPLIER_STEP)}
+                            disabled={multiplier >= MAX_MULTIPLIER}
+                            className="p-1 text-brand-600 hover:text-brand-800 disabled:opacity-30"
+                            aria-label={`Make more ${recipe.name}`}
+                          >
+                            <Plus size={13} />
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeSelectedRecipe(recipe.id)}
+                          className="shrink-0 p-1 text-brand-600 hover:text-brand-800"
+                          aria-label={`Remove ${recipe.name}`}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
                 <p className="text-xs text-gray-500">
                   {selectedRecipes.length} recipe
@@ -1209,7 +1322,7 @@ export default function ShoppingPage() {
                   totalCount > 0 &&
                   listOutOfDate && (
                     <p className="text-xs text-amber-700">
-                      Your recipe selection changed — tap Generate list to update the
+                      Your recipes or amounts changed — tap Generate list to update the
                       list below.
                     </p>
                   )

@@ -338,12 +338,15 @@ export async function deleteRecipe(id: string): Promise<void> {
   clearRecipesCache();
 }
 
-export async function getWeeklyPlanIds(): Promise<string[]> {
+/** Recipe id → how many times over it's made (2 = double batch). */
+export type RecipeMultipliers = Record<string, number>;
+
+export async function getWeeklyPlanMultipliers(): Promise<RecipeMultipliers> {
   const supabase = getSupabase();
   const userId = await getUserId();
   const householdId = await getHouseholdId();
 
-  let query = supabase.from("weekly_plans").select("recipe_id");
+  let query = supabase.from("weekly_plans").select("recipe_id, multiplier");
   if (householdId) {
     query = query.eq("household_id", householdId);
   } else {
@@ -352,13 +355,27 @@ export async function getWeeklyPlanIds(): Promise<string[]> {
 
   const { data, error } = await query;
   if (error) throw error;
-  return (data || []).map((row) => row.recipe_id);
+  return Object.fromEntries(
+    (data || []).map((row) => [row.recipe_id, Number(row.multiplier) || 1])
+  );
 }
 
-export async function setWeeklyPlanIds(ids: string[]): Promise<void> {
+export async function getWeeklyPlanIds(): Promise<string[]> {
+  return Object.keys(await getWeeklyPlanMultipliers());
+}
+
+/**
+ * Replace the selected recipes. Recipes without an entry in `multipliers`
+ * keep the multiplier they already had, or 1 if they're new.
+ */
+export async function setWeeklyPlanIds(
+  ids: string[],
+  multipliers?: RecipeMultipliers
+): Promise<void> {
   const supabase = getSupabase();
   const userId = await getUserId();
   const householdId = await getHouseholdId();
+  const existingMultipliers = await getWeeklyPlanMultipliers();
 
   // Delete existing
   let deleteQuery = supabase.from("weekly_plans").delete();
@@ -378,11 +395,33 @@ export async function setWeeklyPlanIds(ids: string[]): Promise<void> {
         ids.map((recipe_id) => ({
           user_id: userId,
           recipe_id,
+          multiplier: multipliers?.[recipe_id] ?? existingMultipliers[recipe_id] ?? 1,
           ...(householdId ? { household_id: householdId } : {}),
         }))
       );
     if (insertError) throw insertError;
   }
+}
+
+export async function setWeeklyPlanMultiplier(
+  recipeId: string,
+  multiplier: number
+): Promise<void> {
+  const supabase = getSupabase();
+  const userId = await getUserId();
+  const householdId = await getHouseholdId();
+
+  let query = supabase
+    .from("weekly_plans")
+    .update({ multiplier })
+    .eq("recipe_id", recipeId);
+  if (householdId) {
+    query = query.eq("household_id", householdId);
+  } else {
+    query = query.eq("user_id", userId);
+  }
+  const { error } = await query;
+  if (error) throw error;
 }
 
 export async function getShoppingList(): Promise<ShoppingListItem[]> {
@@ -408,6 +447,7 @@ export async function getShoppingList(): Promise<ShoppingListItem[]> {
     section: row.section,
     recipeIds: row.recipe_ids as string[],
     recipeNames: row.recipe_names as string[],
+    recipeMultipliers: (row.recipe_multipliers ?? {}) as Record<string, number>,
     checked: row.checked,
   }));
 }
@@ -433,6 +473,7 @@ function toShoppingRow(
     section: item.section,
     recipe_ids: item.recipeIds,
     recipe_names: item.recipeNames,
+    recipe_multipliers: item.recipeMultipliers ?? {},
     checked: item.checked,
     ...(householdId ? { household_id: householdId } : {}),
   };
@@ -472,7 +513,7 @@ export async function saveManualShoppingItem(item: ShoppingListItem): Promise<vo
 
   const { error } = await supabase
     .from("shopping_list")
-    .upsert(toShoppingRow({ ...item, recipeIds: [], recipeNames: [] }, userId, householdId));
+    .upsert(toShoppingRow({ ...item, recipeIds: [], recipeNames: [], recipeMultipliers: {} }, userId, householdId));
   if (error) throw error;
 }
 

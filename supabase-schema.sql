@@ -53,6 +53,7 @@ create table weekly_plans (
   user_id uuid references auth.users(id) on delete cascade not null,
   recipe_id text not null,
   household_id uuid references households(id),
+  multiplier numeric not null default 1,
   primary key (user_id, recipe_id)
 );
 alter table weekly_plans enable row level security;
@@ -147,6 +148,7 @@ create table shopping_list (
   section text not null default 'Other',
   recipe_ids jsonb not null default '[]',
   recipe_names jsonb not null default '[]',
+  recipe_multipliers jsonb not null default '{}',
   checked boolean not null default false,
   household_id uuid references households(id)
 );

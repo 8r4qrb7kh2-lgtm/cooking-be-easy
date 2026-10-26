@@ -84,6 +84,8 @@ export interface ShoppingListItem {
   section: GrocerySection;
   recipeIds: string[];
   recipeNames: string[];
+  // Recipe id → the multiplier that recipe had when this item was generated.
+  recipeMultipliers: Record<string, number>;
   checked: boolean;
 }
 
