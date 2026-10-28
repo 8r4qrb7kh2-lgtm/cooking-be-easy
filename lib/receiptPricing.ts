@@ -96,6 +96,8 @@ export async function priceIngredientFromReceiptItem(
       explanation,
       unavailableReason: null,
       source: "receipt",
+      receiptId: item.receiptId,
+      receiptItemId: item.id,
     };
   };
 

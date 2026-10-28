@@ -189,14 +189,19 @@ export async function deleteReceipt(id: string): Promise<void> {
   if (error && error.code !== "42P01") throw error;
 }
 
+/** Fields to change on a receipt line; null clears an optional field. */
+export type ReceiptItemUpdates = {
+  [K in keyof Omit<ReceiptItem, "id" | "receiptId">]?: ReceiptItem[K] | null;
+};
+
 export async function updateReceiptItem(
   id: string,
-  updates: Partial<Omit<ReceiptItem, "id" | "receiptId">>
+  updates: ReceiptItemUpdates
 ): Promise<void> {
   const supabase = getSupabase();
   const row: Record<string, unknown> = {};
-  if (updates.rawLabel !== undefined) row.raw_label = updates.rawLabel;
-  if (updates.normalizedName !== undefined) row.normalized_name = updates.normalizedName;
+  if (updates.rawLabel !== undefined) row.raw_label = updates.rawLabel ?? "";
+  if (updates.normalizedName !== undefined) row.normalized_name = updates.normalizedName ?? "";
   if (updates.brand !== undefined) row.brand = updates.brand || null;
   if (updates.section !== undefined) row.section = updates.section || null;
   if (updates.quantity !== undefined) row.quantity = updates.quantity ?? null;
@@ -204,12 +209,47 @@ export async function updateReceiptItem(
   if (updates.packageSizeText !== undefined)
     row.package_size_text = updates.packageSizeText || null;
   if (updates.unitPrice !== undefined) row.unit_price = updates.unitPrice ?? null;
-  if (updates.totalPrice !== undefined) row.total_price = updates.totalPrice;
+  if (updates.totalPrice !== undefined && updates.totalPrice !== null)
+    row.total_price = updates.totalPrice;
 
   if (Object.keys(row).length === 0) return;
 
   const { error } = await supabase.from("receipt_items").update(row).eq("id", id);
   if (error) throw error;
+}
+
+export interface ReceiptItemRef {
+  id: string;
+  receiptId: string;
+  normalizedName: string;
+  storeName?: string;
+  purchasedAt?: string;
+}
+
+/**
+ * Look up receipt lines by normalized name, newest purchase first. Used to link
+ * recipe prices cached before estimates recorded their source receipt.
+ */
+export async function findReceiptItemsByName(names: string[]): Promise<ReceiptItemRef[]> {
+  const unique = Array.from(new Set(names.filter(Boolean)));
+  if (unique.length === 0) return [];
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from("receipt_items")
+    .select("id, receipt_id, normalized_name, store_name, purchased_at")
+    .in("normalized_name", unique)
+    .order("purchased_at", { ascending: false, nullsFirst: false });
+  if (error) {
+    if (error.code === "42P01") return [];
+    throw error;
+  }
+  return (data ?? []).map((row) => ({
+    id: String(row.id),
+    receiptId: String(row.receipt_id),
+    normalizedName: String(row.normalized_name ?? ""),
+    storeName: typeof row.store_name === "string" && row.store_name ? row.store_name : undefined,
+    purchasedAt: typeof row.purchased_at === "string" ? row.purchased_at : undefined,
+  }));
 }
 
 export async function deleteReceiptItem(id: string): Promise<void> {

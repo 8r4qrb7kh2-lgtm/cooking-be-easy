@@ -1,7 +1,8 @@
 "use client";
 
 import { Ingredient, GROCERY_SECTIONS, GrocerySection } from "@/lib/types";
-import { Trash2, Plus } from "lucide-react";
+import { Trash2, Plus, ChevronRight } from "lucide-react";
+import Link from "next/link";
 import { v4 as uuidv4 } from "uuid";
 
 export interface IngredientEditorMeta {
@@ -83,7 +84,26 @@ export default function IngredientEditor({
                 </option>
               ))}
             </select>
-            {metaByIngredientId?.[ing.id] && (
+            {metaByIngredientId?.[ing.id]?.href?.startsWith("/") ? (
+              // In-app link (e.g. the receipt a price came from): the whole
+              // price card navigates there.
+              <Link
+                href={metaByIngredientId[ing.id].href!}
+                className="col-span-2 flex items-center gap-2 rounded-lg border border-gray-100 bg-gray-50 px-2.5 py-2 hover:border-brand-200 hover:bg-brand-50 transition-colors"
+              >
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-medium text-brand-700">
+                    {metaByIngredientId[ing.id].label}
+                  </p>
+                  {metaByIngredientId[ing.id].detail && (
+                    <p className="mt-1 text-[11px] leading-4 text-gray-500">
+                      {metaByIngredientId[ing.id].detail}
+                    </p>
+                  )}
+                </div>
+                <ChevronRight size={14} className="text-gray-400 shrink-0" />
+              </Link>
+            ) : metaByIngredientId?.[ing.id] && (
               <div className="col-span-2 rounded-lg border border-gray-100 bg-gray-50 px-2.5 py-2">
                 <p className="text-xs font-medium text-gray-800">
                   {metaByIngredientId[ing.id].label}

@@ -23,6 +23,9 @@ export interface IngredientPriceEstimate {
   unavailableReason?: string | null;
   /** Where the price came from: a receipt photo, USDA averages, or a Claude estimate. */
   source?: "receipt" | "usda" | "estimate";
+  /** For receipt-sourced prices: the receipt and line item the price came from. */
+  receiptId?: string;
+  receiptItemId?: string;
 }
 
 export interface RecipePriceEstimate {

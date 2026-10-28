@@ -7,6 +7,7 @@ import { buildMyNetDiaryRecipeExport } from "@/lib/mynetdiary";
 import { Recipe } from "@/lib/types";
 import { RecipePriceEstimate } from "@/lib/recipePricing";
 import { getRecipe, saveRecipe } from "@/lib/storage";
+import { findReceiptItemsByName } from "@/lib/receiptsStorage";
 import { markRecipeViewed } from "@/lib/recentViews";
 import IngredientEditor, { IngredientEditorMeta } from "@/components/IngredientEditor";
 import StepEditor from "@/components/StepEditor";
@@ -53,6 +54,11 @@ function parseCachedPricing(rawValue: string | null): RecipePriceEstimate | null
   } catch {
     return null;
   }
+}
+
+function buildReceiptItemHref(receiptId: string, receiptItemId?: string): string {
+  const base = `/receipts/${encodeURIComponent(receiptId)}`;
+  return receiptItemId ? `${base}#item-${encodeURIComponent(receiptItemId)}` : base;
 }
 
 export default function RecipeDetailPage() {
@@ -240,6 +246,36 @@ export default function RecipeDetailPage() {
     });
   }
 
+  // Prices cached before estimates recorded their source receipt have no
+  // receiptId; resolve those by matching the receipt line's name and store.
+  const [legacyReceiptLinks, setLegacyReceiptLinks] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const missing = (priceEstimate?.ingredients ?? []).filter(
+      (estimate) => estimate.source === "receipt" && !estimate.receiptId && estimate.matchTitle
+    );
+    if (missing.length === 0) return;
+    let cancelled = false;
+    findReceiptItemsByName(missing.map((estimate) => estimate.matchTitle!))
+      .then((refs) => {
+        if (cancelled) return;
+        const links: Record<string, string> = {};
+        for (const estimate of missing) {
+          const candidates = refs.filter((ref) => ref.normalizedName === estimate.matchTitle);
+          const ref =
+            candidates.find((c) => !estimate.matchStore || c.storeName === estimate.matchStore) ??
+            candidates[0];
+          if (ref) {
+            links[estimate.ingredientId] = buildReceiptItemHref(ref.receiptId, ref.id);
+          }
+        }
+        setLegacyReceiptLinks(links);
+      })
+      .catch((error) => console.error("Receipt link lookup failed:", error));
+    return () => {
+      cancelled = true;
+    };
+  }, [priceEstimate]);
+
   const ingredientPricingMetaById = useMemo<Record<string, IngredientEditorMeta>>(() => {
     if (!recipe) return {};
 
@@ -257,7 +293,9 @@ export default function RecipeDetailPage() {
             detail:
               estimate.explanation ??
               [estimate.matchStore, estimate.packageSizeText].filter(Boolean).join(" · "),
-            href: estimate.matchUrl,
+            href: estimate.receiptId
+              ? buildReceiptItemHref(estimate.receiptId, estimate.receiptItemId)
+              : legacyReceiptLinks[ingredient.id] ?? estimate.matchUrl,
           };
           return acc;
         }
@@ -304,7 +342,7 @@ export default function RecipeDetailPage() {
 
       return acc;
     }, {});
-  }, [pricingStale, priceEstimate, pricingLoading, recipe]);
+  }, [pricingStale, priceEstimate, pricingLoading, recipe, legacyReceiptLinks]);
 
   if (!recipe) return null;
 
