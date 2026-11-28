@@ -86,6 +86,9 @@ export interface ShoppingListItem {
   recipeNames: string[];
   // Recipe id → the multiplier that recipe had when this item was generated.
   recipeMultipliers: Record<string, number>;
+  // Recipe id → fingerprint of that recipe's ingredients when this item was
+  // generated, so editing a recipe marks its items for rebuilding.
+  recipeVersions?: Record<string, string>;
   checked: boolean;
 }
 

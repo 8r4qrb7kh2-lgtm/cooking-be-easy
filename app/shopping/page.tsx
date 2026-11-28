@@ -20,6 +20,13 @@ import { formatScaledQuantity, scaleQuantityValue } from "@/lib/recipeSteps";
 import { getRecentRecipeViews, RecentRecipeViews } from "@/lib/recentViews";
 import { RecipeSortOption, sortRecipes } from "@/lib/recipeSort";
 import { groupBySection } from "@/lib/utils";
+import {
+  isStaleItem,
+  planRegeneration,
+  recipeIngredientsVersion,
+  recipeVersionsFor,
+  RecipeVersions,
+} from "@/lib/shoppingPlan";
 import type { CombinedGroup } from "@/app/api/combine-ingredients/route";
 import PageLoadingScreen from "@/components/PageLoadingScreen";
 import { v4 as uuidv4 } from "uuid";
@@ -51,6 +58,7 @@ interface RecipeEntry {
   recipeIds: string[];
   recipeNames: string[];
   recipeMultipliers: RecipeMultipliers;
+  recipeVersions: RecipeVersions;
   existingItem?: ShoppingListItem;
 }
 
@@ -81,61 +89,12 @@ function recipeEntries(recipe: Recipe, multiplier: number): RecipeEntry[] {
       recipeIds: [recipe.id],
       recipeNames: [recipe.name],
       recipeMultipliers: { [recipe.id]: multiplier },
+      recipeVersions: { [recipe.id]: recipeIngredientsVersion(recipe) },
     }));
 }
 
 function recipeLabel(name: string, multiplier: number) {
   return multiplier === 1 ? name : `${name} (${formatMultiplier(multiplier)})`;
-}
-
-// An item is stale when one of its recipes was deselected or its multiplier
-// changed since the item was generated.
-function isStaleItem(item: ShoppingListItem, multipliers: RecipeMultipliers) {
-  return item.recipeIds.some(
-    (id) =>
-      multipliers[id] === undefined ||
-      (item.recipeMultipliers?.[id] ?? 1) !== multipliers[id]
-  );
-}
-
-// Splits the current list into items that can stay as they are and the
-// recipes whose ingredients have to be combined again. Items from removed
-// recipes are dropped. An item that also included a removed recipe, or a
-// recipe whose multiplier changed, has the wrong amount, so every item
-// sharing a recipe with it is rebuilt too.
-function planRegeneration(
-  items: ShoppingListItem[],
-  selectedIds: string[],
-  multipliers: RecipeMultipliers
-) {
-  const selected = new Set(selectedIds);
-  const current = items.filter((item) => item.recipeIds.some((id) => selected.has(id)));
-
-  const rebuild = new Set<string>();
-  for (const item of current) {
-    if (isStaleItem(item, multipliers)) {
-      item.recipeIds.forEach((id) => selected.has(id) && rebuild.add(id));
-    }
-  }
-  let grew = rebuild.size > 0;
-  while (grew) {
-    grew = false;
-    for (const item of current) {
-      if (!item.recipeIds.some((id) => rebuild.has(id))) continue;
-      for (const id of item.recipeIds) {
-        if (selected.has(id) && !rebuild.has(id)) {
-          rebuild.add(id);
-          grew = true;
-        }
-      }
-    }
-  }
-
-  const keptItems = current.filter((item) => !item.recipeIds.some((id) => rebuild.has(id)));
-  const coveredIds = new Set(keptItems.flatMap((item) => item.recipeIds));
-  const rawRecipeIds = selectedIds.filter((id) => rebuild.has(id) || !coveredIds.has(id));
-
-  return { keptItems, rawRecipeIds };
 }
 
 // A "Generate list" run waiting on the user to confirm each combined item.
@@ -342,7 +301,8 @@ export default function ShoppingPage() {
     const plan = planRegeneration(
       items,
       selectedRecipes.map((recipe) => recipe.id),
-      multipliers
+      multipliers,
+      recipeVersionsFor(selectedRecipes)
     );
     // Only recipes were removed, and no remaining item needs a new amount.
     if (plan.rawRecipeIds.length === 0 && plan.keptItems.length < items.length) {
@@ -364,6 +324,7 @@ export default function ShoppingPage() {
             recipeIds: item.recipeIds,
             recipeNames: item.recipeNames,
             recipeMultipliers: item.recipeMultipliers ?? {},
+            recipeVersions: item.recipeVersions ?? {},
             existingItem: item,
           }))
         : []),
@@ -458,12 +419,15 @@ export default function ShoppingPage() {
       const recipeIds: string[] = [];
       const recipeNames: string[] = [];
       const recipeMultipliers: RecipeMultipliers = {};
+      const recipeVersions: RecipeVersions = {};
       for (const entry of groupEntries) {
         entry.recipeIds.forEach((recipeId, index) => {
           if (recipeIds.includes(recipeId)) return;
           recipeIds.push(recipeId);
           recipeNames.push(entry.recipeNames[index]);
           recipeMultipliers[recipeId] = entry.recipeMultipliers[recipeId] ?? 1;
+          const version = entry.recipeVersions[recipeId];
+          if (version !== undefined) recipeVersions[recipeId] = version;
         });
       }
       return {
@@ -475,6 +439,7 @@ export default function ShoppingPage() {
         recipeIds,
         recipeNames,
         recipeMultipliers,
+        recipeVersions,
         checked:
           checkedNames.has(itemKey(group.name)) ||
           groupEntries.some((entry) => checkedNames.has(itemKey(entry.name))),
@@ -685,13 +650,14 @@ export default function ShoppingPage() {
   }, [itemSearchQuery, items, recentViewsByRecipeId, recipesById, sortOption]);
 
   // The list is out of date when the selection no longer matches the
-  // recipes the current list was generated from.
+  // recipes the current list was generated from, or one of them was edited.
   const listOutOfDate = useMemo(() => {
     const generatedIds = new Set(items.flatMap((item) => item.recipeIds));
     const selectedIds = new Set(selectedRecipes.map((recipe) => recipe.id));
     if (generatedIds.size !== selectedIds.size) return true;
     if ([...selectedIds].some((id) => !generatedIds.has(id))) return true;
-    return items.some((item) => isStaleItem(item, multipliers));
+    const versions = recipeVersionsFor(selectedRecipes);
+    return items.some((item) => isStaleItem(item, multipliers, versions));
   }, [items, multipliers, selectedRecipes]);
 
   const grouped = groupBySection(visibleItems);

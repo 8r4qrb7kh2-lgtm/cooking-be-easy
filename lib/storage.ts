@@ -448,6 +448,7 @@ export async function getShoppingList(): Promise<ShoppingListItem[]> {
     recipeIds: row.recipe_ids as string[],
     recipeNames: row.recipe_names as string[],
     recipeMultipliers: (row.recipe_multipliers ?? {}) as Record<string, number>,
+    recipeVersions: (row.recipe_versions ?? {}) as Record<string, string>,
     checked: row.checked,
   }));
 }
@@ -474,6 +475,7 @@ function toShoppingRow(
     recipe_ids: item.recipeIds,
     recipe_names: item.recipeNames,
     recipe_multipliers: item.recipeMultipliers ?? {},
+    recipe_versions: item.recipeVersions ?? {},
     checked: item.checked,
     ...(householdId ? { household_id: householdId } : {}),
   };
@@ -513,7 +515,11 @@ export async function saveManualShoppingItem(item: ShoppingListItem): Promise<vo
 
   const { error } = await supabase
     .from("shopping_list")
-    .upsert(toShoppingRow({ ...item, recipeIds: [], recipeNames: [], recipeMultipliers: {} }, userId, householdId));
+    .upsert(toShoppingRow(
+        { ...item, recipeIds: [], recipeNames: [], recipeMultipliers: {}, recipeVersions: {} },
+        userId,
+        householdId
+      ));
   if (error) throw error;
 }
 

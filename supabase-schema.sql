@@ -149,6 +149,7 @@ create table shopping_list (
   recipe_ids jsonb not null default '[]',
   recipe_names jsonb not null default '[]',
   recipe_multipliers jsonb not null default '{}',
+  recipe_versions jsonb not null default '{}',
   checked boolean not null default false,
   household_id uuid references households(id)
 );
